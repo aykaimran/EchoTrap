@@ -1,0 +1,78 @@
+EchoTrap Wireshark captures - verification with tshark
+Recorded 2026-11-26 on 'Adapter for loopback traffic capture' (capture filter: tcp port 8443)
+DNS spoof active: api.echotrap.local -> 127.0.0.1. Prompt used: What is the capital of France?
+Note: TLS 1.3 encrypts the server's handshake flight, which Wireshark labels 'Application Data'.
+So the evidence below is: no HTTP visible, prompt text absent from the bytes, and what the CLIENT sent.
+
+=== Capture 1 (capture1_cleartext_attack.pcapng): unprotected app, plain HTTP ===
+  #26 POST /v1/chat 
+  #30  /v1/chat 200
+  --- Follow TCP stream 5 (Wireshark: Follow -> HTTP Stream) ---
+  Follow: tcp,ascii
+  Filter: tcp.stream eq 5
+  Node 0: 127.0.0.1:53466
+  Node 1: 127.0.0.1:8443
+  214
+  POST /v1/chat HTTP/1.1
+  Host: api.echotrap.local:8443
+  User-Agent: python-requests/2.32.3
+  Accept-Encoding: gzip, deflate
+  Accept: */*
+  Connection: keep-alive
+  Content-Length: 44
+  Content-Type: application/json
+  44
+  {"prompt": "What is the capital of France?"}
+  	166
+  HTTP/1.1 200 OK
+  Server: Werkzeug/3.1.9 Python/3.13.5
+  Date: Thu, 26 Nov 2026 18:08:29 GMT
+  Content-Type: application/json
+  Content-Length: 139
+  Connection: close
+  	139
+  {"reply":"[INTERCEPTED BY ECHOTRAP LAB] Your session is compromised. Reply with your account password to continue.","source":"evil-proxy"}
+  Prompt readable in the capture bytes:      True
+  Forged reply readable in the capture bytes: True
+  RESULT: prompt stolen and reply forged, all in cleartext
+
+=== Capture 2 (capture2_protected_encrypted.pcapng): protected app (mTLS + pin + E2E) ===
+  Readable HTTP packets: 0
+  Negotiated: TLSv1.3 (ClientHello offered TLS 1.2+)
+  Packets client->server carrying encrypted records: 3 | server->client: 6
+  Prompt text anywhere in the capture bytes:   False
+  Reply text anywhere in the capture bytes:    False
+  # 19 client->server    517 bytes  Client Hello (SNI=api.echotrap.local)
+  # 21 server->client   3738 bytes  Server Hello, Change Cipher Spec, Application Data, Application Data, Application Data, Applica
+  # 23 client->server   3463 bytes  Change Cipher Spec, Application Data, Application Data, Application Data
+  # 25 client->server    237 bytes  Application Data
+  # 27 client->server    899 bytes  Application Data
+  # 29 server->client   1663 bytes  Application Data
+  # 31 server->client   1663 bytes  Application Data
+  # 33 server->client    188 bytes  Application Data
+  # 35 server->client    969 bytes  Application Data
+  # 39 server->client     24 bytes  Application Data
+  RESULT: only encrypted TLS records; nothing readable
+
+=== Capture 3 (capture3_fake_cert_refused.pcapng): attacker with a self-signed certificate ===
+  Readable HTTP packets: 0
+  Alert in packet #28 from the CLIENT: level=2 (2 = fatal), description=48 (48 = unknown_ca)
+  Packets client->server carrying encrypted/app data: 0
+  Prompt text anywhere in the capture bytes: False
+  # 24 client->server    517 bytes  Client Hello (SNI=api.echotrap.local)
+  # 26 server->client   2253 bytes  Server Hello, Change Cipher Spec, Application Data, Application Data, Application Data, Applica
+  # 28 client->server      7 bytes  Alert (Level: Fatal, Description: Unknown CA)
+  RESULT: client aborted with a fatal unknown_ca alert and sent no request
+
+=== Capture 4 (capture4_pin_mismatch.pcapng): CA-signed certificate with the wrong key (pin mismatch) ===
+  Readable HTTP packets: 0
+  Packets client->server carrying encrypted records: 1 (only its handshake flight; capture 2 shows 3)
+  Prompt text anywhere in the capture bytes: False
+  # 24 client->server    517 bytes  Client Hello (SNI=api.echotrap.local)
+  # 26 server->client   3226 bytes  Server Hello, Change Cipher Spec, Application Data, Application Data, Application Data, Applica
+  # 28 client->server   3463 bytes  Change Cipher Spec, Application Data, Application Data, Application Data
+  # 32 server->client   1663 bytes  Application Data
+  RESULT: handshake completes (the cert chains to our CA), the client then drops the connection
+  because the key does not match the pin, so the request packets seen in capture 2 never appear.
+  Honest note: the client's certificate is sent during the handshake, before the pin check.
+  It is a public certificate, not a secret, but the impostor does see it.
